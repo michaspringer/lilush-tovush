@@ -5,7 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>📚 לילוש טובוש — ספר אישי לילד</title>
 <style>
-    /* Version: v5.9  |  Last modified: 2026-11-19 18:55 (Israel time)  |  Claude
+    /* Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+       Changes in v5.11:
+         - 💾 Draft autosave/restore: form + uploaded images persisted to
+           localStorage on every change. On page load, if a recent (< 48h)
+           draft is found, a blue banner at the top offers "המשך מהטיוטה"
+           vs "התחל חדש". Draft is cleared on successful book completion.
+         - 🏰 Disney classic 2D animation style replaces "realistic" in the
+           preview carousel. Legacy 'realistic' key kept as an alias so
+           books from earlier sessions still render.
        Changes in v5.9: Prominent feedback CTA at the end of a completed book -
        complements the top banner so the user doesn't need to scroll back up
        after reviewing the pages.
@@ -486,6 +494,42 @@
     }
     .access-banner .banner-feedback-link:hover { text-decoration: underline; }
 
+    /* 💾 v5.11: draft-restore banner shown when a saved session is found */
+    .draft-banner {
+        display: none;
+        max-width: 960px;
+        margin: 8px auto 16px;
+        padding: 14px 18px;
+        background: #e3f2fd;
+        border: 2px solid #90caf9;
+        border-radius: 12px;
+        font-size: 0.98rem;
+        color: #0d47a1;
+    }
+    .draft-banner-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+    .draft-banner-text strong { display: block; margin-bottom: 2px; }
+    .draft-banner-text small { color: #1565c0; }
+    .draft-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .draft-btn {
+        padding: 8px 16px;
+        border: none;
+        border-radius: 8px;
+        font-size: 0.95rem;
+        font-family: inherit;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .draft-btn-primary { background: #1976d2; color: white; }
+    .draft-btn-primary:hover { background: #0d47a1; }
+    .draft-btn-secondary { background: #e3f2fd; color: #0d47a1; border: 1px solid #90caf9; }
+    .draft-btn-secondary:hover { background: #bbdefb; }
+
     /* 📝 v5.9: feedback CTA at the end of a completed book */
     .feedback-cta {
         margin-top: 24px;
@@ -529,6 +573,18 @@
 </head>
 <body>
 <div id="accessBanner" class="access-banner"></div>
+<div id="draftBanner" class="draft-banner">
+    <div class="draft-banner-row">
+        <div class="draft-banner-text">
+            <strong>💾 מצאנו טיוטה שהתחלת</strong>
+            <small id="draftBannerAge"></small>
+        </div>
+        <div class="draft-banner-actions">
+            <button class="draft-btn draft-btn-primary" onclick="restoreDraftFromBanner()">המשך מהטיוטה ←</button>
+            <button class="draft-btn draft-btn-secondary" onclick="dismissDraftFromBanner()">התחל חדש</button>
+        </div>
+    </div>
+</div>
 <div class="container">
     <h1>📚 לילוש טובוש</h1>
     <p class="subtitle">ספר ילדים אישי - עם הפנים, השם והסיפור של הילד שלכם</p>
@@ -697,7 +753,8 @@
 </div>
 
 <script>
-    // Version: v5.10  |  Last modified: 2026-11-19 23:45 (Israel time)  |  Claude
+    // Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+    // v5.11: draft autosave/restore + Disney style replaces "realistic".
     // v5.10: fixed "lost connection to server during polling" swallowing real errors.
     //        Now surfaces 404 (job gone - server restart) and failed status with the
     //        real server error, and only retries true network blips. Tolerance 4->6.
@@ -744,11 +801,15 @@
             }
             // Happy path - render a banner so the friend knows where they stand
             renderAccessBanner(data);
+            // 💾 v5.11: check for a saved draft from a previous session
+            offerDraftRestore();
         } catch (err) {
             console.error('access check failed', err);
             // Network error - let them in anyway; the server will still cap usage
             // when they try to complete a book.
             accessCode = code;
+            // Try to restore anyway so an offline retry still shows the draft
+            offerDraftRestore();
         }
     })();
 
@@ -763,6 +824,196 @@
         `;
         banner.style.display = 'flex';
     }
+
+    // ============================================================
+    // 💾 v5.11 (2026-11-26): Draft save/restore across page reloads
+    // ------------------------------------------------------------
+    // Users on mobile would start a book, switch apps for a WhatsApp
+    // ping, and come back to a blank form. We now autosave the form +
+    // uploaded images to localStorage after every change, and offer
+    // "המשך מהטיוטה" on next load if a recent draft exists.
+    //
+    // What we save:   form fields + referenceImages (base64)
+    // What we don't:  preview results, generated book (regenerate is
+    //                 cheap, and stale previews would be confusing)
+    // TTL:            48 hours (then considered stale and ignored)
+    // Size budget:    ~2MB for 3 base64 images (localStorage cap ~5MB)
+    // ============================================================
+    const LS_DRAFT_KEY = 'lilush_draft';
+    const DRAFT_TTL_MS = 48 * 60 * 60 * 1000;  // 48 hours
+    let _draftSaveTimer = null;
+    let _draftRestoreInProgress = false;  // suppress re-save while we're filling fields
+
+    function _collectFormState() {
+        const get = (id) => {
+            const el = document.getElementById(id);
+            return el ? (el.value || '') : '';
+        };
+        return {
+            childName: get('childName'),
+            childAge: get('childAge'),
+            childGender: get('childGender'),
+            theme: get('theme'),
+            writingStyle: get('writingStyle'),
+            outfit: get('outfitInput'),
+            customInput: get('customInput'),
+        };
+    }
+
+    function _hasAnythingToSave(form, images) {
+        // Avoid writing an empty draft on every page load
+        const anyText = Object.values(form).some(v => (v || '').trim().length > 0 && v !== 'דולב');
+        const anyImage = images.some(img => img);
+        return anyText || anyImage;
+    }
+
+    function saveDraft() {
+        if (_draftRestoreInProgress) return;
+        if (_draftSaveTimer) clearTimeout(_draftSaveTimer);
+        _draftSaveTimer = setTimeout(() => {
+            try {
+                const form = _collectFormState();
+                const images = referenceImages.slice();
+                if (!_hasAnythingToSave(form, images)) {
+                    // Nothing substantive - clear any stale draft and skip
+                    localStorage.removeItem(LS_DRAFT_KEY);
+                    return;
+                }
+                const payload = {
+                    v: 1,
+                    saved_at: Date.now(),
+                    code: accessCode || localStorage.getItem(LS_CODE_KEY) || '',
+                    form: form,
+                    images: images,
+                };
+                localStorage.setItem(LS_DRAFT_KEY, JSON.stringify(payload));
+            } catch (err) {
+                // Most likely QuotaExceededError (images too large). Not fatal.
+                console.warn('saveDraft failed:', err);
+            }
+        }, 500);
+    }
+
+    function clearDraft() {
+        try {
+            localStorage.removeItem(LS_DRAFT_KEY);
+        } catch (err) { /* noop */ }
+        const banner = document.getElementById('draftBanner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function offerDraftRestore() {
+        let draft = null;
+        try {
+            const raw = localStorage.getItem(LS_DRAFT_KEY);
+            if (!raw) return;
+            draft = JSON.parse(raw);
+        } catch (err) {
+            clearDraft();
+            return;
+        }
+        if (!draft || !draft.saved_at) return;
+        const ageMs = Date.now() - draft.saved_at;
+        if (ageMs > DRAFT_TTL_MS) {
+            clearDraft();
+            return;
+        }
+        // Don't show other friends' drafts if the access code changed
+        const currentCode = accessCode || localStorage.getItem(LS_CODE_KEY) || '';
+        if (draft.code && currentCode && draft.code !== currentCode) {
+            clearDraft();
+            return;
+        }
+        // Show the banner with a human-readable age
+        const banner = document.getElementById('draftBanner');
+        const ageLabel = document.getElementById('draftBannerAge');
+        if (banner && ageLabel) {
+            ageLabel.textContent = 'נשמרה ' + _humanAge(ageMs) + '. אפשר להמשיך מהמקום שהפסקת.';
+            banner.style.display = 'block';
+        }
+        // Stash it so restoreDraftFromBanner() can find it (avoid re-parsing)
+        window._pendingDraft = draft;
+    }
+
+    function _humanAge(ms) {
+        const min = Math.floor(ms / 60000);
+        if (min < 1) return 'ממש עכשיו';
+        if (min < 60) return 'לפני ' + min + ' דק\'';
+        const hr = Math.floor(min / 60);
+        if (hr < 24) return 'לפני ' + hr + (hr === 1 ? ' שעה' : ' שעות');
+        const d = Math.floor(hr / 24);
+        return 'לפני ' + d + (d === 1 ? ' יום' : ' ימים');
+    }
+
+    function restoreDraftFromBanner() {
+        const draft = window._pendingDraft;
+        if (!draft) return;
+        _draftRestoreInProgress = true;
+        try {
+            // 1) Form fields
+            const set = (id, val) => {
+                const el = document.getElementById(id);
+                if (el && val !== undefined && val !== null) el.value = val;
+            };
+            const f = draft.form || {};
+            set('childName', f.childName);
+            set('childAge', f.childAge);
+            set('childGender', f.childGender);
+            set('theme', f.theme);
+            set('writingStyle', f.writingStyle);
+            set('outfitInput', f.outfit);
+            set('customInput', f.customInput);
+
+            // 2) Images: restore into both the referenceImages array and the UI slots
+            const imgs = Array.isArray(draft.images) ? draft.images : [];
+            for (let i = 0; i < 3; i++) {
+                const url = imgs[i] || null;
+                referenceImages[i] = url;
+                const slot = document.getElementById(`refSlot-${i}`);
+                if (!slot) continue;
+                if (url) {
+                    slot.innerHTML = `
+                        <button class="ref-remove" onclick="event.stopPropagation(); removeRefImage(${i})">×</button>
+                        <img src="${url}" alt="ref ${i+1}">
+                        <input type="file" accept="image/*" style="display:none;"
+                               id="fileInput-${i}" onchange="handleFileSelect(event, ${i})">
+                    `;
+                    slot.classList.add('has-image');
+                } else {
+                    // leave the empty placeholder that was rendered in the HTML
+                }
+            }
+            if (typeof updateGenerateBtn === 'function') updateGenerateBtn();
+        } catch (err) {
+            console.error('restore failed:', err);
+            alert('לא הצלחנו לשחזר את הטיוטה. ממשיכים בטופס ריק.');
+            clearDraft();
+            return;
+        } finally {
+            _draftRestoreInProgress = false;
+        }
+        const banner = document.getElementById('draftBanner');
+        if (banner) banner.style.display = 'none';
+        window._pendingDraft = null;
+    }
+
+    function dismissDraftFromBanner() {
+        clearDraft();
+        window._pendingDraft = null;
+    }
+
+    // Wire up change listeners to autosave once the DOM is ready.
+    // This runs regardless of the access gate - if there's no code,
+    // the gate already redirected us away, so we never get here.
+    document.addEventListener('DOMContentLoaded', () => {
+        const ids = ['childName', 'childAge', 'childGender', 'theme', 'writingStyle', 'outfitInput', 'customInput'];
+        ids.forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener('input', saveDraft);
+            el.addEventListener('change', saveDraft);
+        });
+    });
 
     const referenceImages = [null, null, null];
     let selectedStyle = 'pixar';  // אתחול, אבל נקבע אחרי preview
@@ -797,6 +1048,7 @@
                 await detectOutfit(ev.target.result);
             }
             updateGenerateBtn();
+            saveDraft();  // 💾 v5.11: persist the uploaded image
         };
         reader.readAsDataURL(file);
     }
@@ -859,8 +1111,9 @@
             inputEl.disabled = true;
         }
         updateGenerateBtn();
+        saveDraft();  // 💾 v5.11: persist the removal
     }
-    
+
     function selectStyle(card) {
         document.querySelectorAll('.style-card').forEach(c => c.classList.remove('selected'));
         card.classList.add('selected');
@@ -1089,12 +1342,15 @@
         
         const styleInfo = {
             'pixar': { icon: '🎬', name: 'פיקסר 3D', desc: 'קסום ומודרני' },
+            'disney': { icon: '🏰', name: 'דיסני קלאסי', desc: 'אנימציה 2D מצוירת' },
+            // legacy - kept so old books still render if their style string is "realistic"
             'realistic': { icon: '📸', name: 'ריאליסטי', desc: 'איכות תמונה' },
             'detailed': { icon: '✏️', name: 'איור קלאסי', desc: 'ספר סיפור מסורתי' }
         };
         
         // סדר: פיקסר, ריאליסטי, איור
-        ['pixar', 'realistic', 'detailed'].forEach(styleKey => {
+        // v5.11 (2026-11-26): realistic -> disney in the preview carousel
+        ['pixar', 'disney', 'detailed'].forEach(styleKey => {
             const preview = data.style_previews[styleKey];
             const info = styleInfo[styleKey];
             
@@ -1153,7 +1409,7 @@
 
         const firstPageUrl = currentPreviewData.style_previews[selectedPreviewStyle].image_url;
         selectedStyle = selectedPreviewStyle;
-        const styleHe = selectedStyle === 'pixar' ? 'פיקסר' : selectedStyle === 'realistic' ? 'ריאליסטי' : 'איור קלאסי';
+        const styleHe = selectedStyle === 'pixar' ? 'פיקסר' : selectedStyle === 'disney' ? 'דיסני קלאסי' : selectedStyle === 'realistic' ? 'ריאליסטי' : 'איור קלאסי';
 
         // UI
         document.getElementById('continueBtn').disabled = true;
@@ -1243,6 +1499,8 @@
         // rendered successfully (don't burn a quota slot on a total failure).
         if (accessCode && data.successful_pages > 0) {
             trackBookCompletion(accessCode).catch(err => console.error('track failed', err));
+            // 💾 v5.11: book is done - no reason to keep the draft around
+            clearDraft();
         }
     }
 

@@ -4,7 +4,19 @@
 Children's Book Generator - Full Server
 Leonardo + Fal.ai Face Swap + PDF + InstantID + LoRA + PuLID POC + Nano Banana
 
-Version: v5.10  |  Last modified: 2026-11-19 23:45 (Israel time)  |  Claude
+Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+Changes in v5.11:
+  - 🏰 Added 'disney' visual style (classic 2D Disney animation: Lion King,
+    Little Mermaid, Beauty and the Beast). Replaces 'realistic' in the preview
+    carousel (Nano Banana handles photorealism OK but it's less "book-like" and
+    the original product plan said beta v1 = illustration only).
+  - 🛟 Legacy 'realistic' style key still works - _nano_style_config aliases
+    it to 'disney' so any book or regeneration saved with style='realistic'
+    doesn't error.
+  - 💾 Frontend-only: draft autosave/restore so mobile users who accidentally
+    leave the app don't lose their uploaded photos and form data. No server
+    changes needed - everything persists in localStorage.
+
 Changes in v5.10:
   - 🐛 BUGFIX (critical for debugging): the frontend "lost connection to
     server during polling" message was swallowing three distinct failure
@@ -2568,20 +2580,30 @@ Return ONLY the clothing phrase, nothing else."""
     def _nano_style_config(self, style_key):
         """
         מחזיר את התצורה של סגנון (prefix, suffix, model).
-        style_key: 'realistic' | 'pixar' | 'detailed'
+        style_key: 'pixar' | 'disney' | 'detailed'  (v5.11: 'realistic' replaced by 'disney')
+
+        Legacy: 'realistic' is kept as an alias of 'disney' so any old book
+        regenerations that saved style='realistic' still render as something
+        reasonable rather than erroring out.
         """
         styles = {
-            'realistic': {
-                'name': 'ריאליסטי',
-                'prefix': "A photorealistic portrait of the child from the reference photo(s) ",
-                'suffix': ". Natural cinematic lighting, shallow depth of field, professional photography style. Preserve the child's exact facial features, eye color, hair, and skin tone.",
-                'model': 'gemini-3-pro-image',
-                'cost': 0.134
-            },
             'pixar': {
                 'name': 'פיקסר 3D',
                 'prefix': "A Pixar-style 3D animated illustration of the child from the reference photo(s) ",
                 'suffix': ". Cinematic Pixar animation style, vibrant colors, expressive character, detailed 3D rendering. Preserve the child's exact facial features, eye color, hair, and skin tone with high accuracy.",
+                'model': 'gemini-3.1-flash-image',
+                'cost': 0.034
+            },
+            'disney': {
+                # 🏰 v5.11 (2026-11-26): classic Disney 2D animation style.
+                # Distinct from Pixar (3D CGI) and 'detailed' (flat watercolor).
+                # The references (Lion King, Little Mermaid, Beauty and the Beast)
+                # are era-defining 2D hand-drawn features that readers recognize
+                # immediately; the explicit "NOT 3D, NOT Pixar, NOT CGI" line keeps
+                # Nano Banana from drifting into Pixar territory.
+                'name': 'דיסני קלאסי',
+                'prefix': "A classic Disney 2D hand-drawn animation style illustration of the child from the reference photo(s), in the tradition of The Lion King, The Little Mermaid, and Beauty and the Beast. ",
+                'suffix': ". Style: bold inked character outlines, rich saturated flat colors with painterly background, large expressive eyes, fluid Disney feature-animation look, warm cinematic storybook lighting. STRICT: 2D hand-drawn animation only, NOT 3D, NOT Pixar, NOT CGI, no computer-rendered dimensionality, no glossy shaders, no text or letters in the image. Preserve the child's exact facial features, eye color, hair, and skin tone.",
                 'model': 'gemini-3.1-flash-image',
                 'cost': 0.034
             },
@@ -2593,6 +2615,10 @@ Return ONLY the clothing phrase, nothing else."""
                 'cost': 0.034
             }
         }
+        # Backward compat: the old 'realistic' key now maps to disney so a
+        # book or regeneration triggered with style='realistic' still works.
+        if style_key == 'realistic':
+            style_key = 'disney'
         return styles.get(style_key, styles['pixar'])
     
     def generate_image_with_nano_banana(self, scene_description, reference_images_bytes, 
@@ -3325,7 +3351,8 @@ Example good responses:
             return (visual_style, result)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            futures = [executor.submit(generate_one_style, s) for s in ['pixar', 'realistic', 'detailed']]
+            # v5.11 (2026-11-26): realistic -> disney in the preview carousel
+            futures = [executor.submit(generate_one_style, s) for s in ['pixar', 'disney', 'detailed']]
             for future in concurrent.futures.as_completed(futures):
                 try:
                     visual_style, img_result = future.result()
