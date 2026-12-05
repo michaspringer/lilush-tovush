@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>📚 לילוש טובוש — ספר אישי לילד</title>
 <style>
-    /* Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+    /* Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+       Changes in v5.12:
+         - 🎨 Back to all 4 visual styles - preview carousel now shows pixar,
+           realistic, disney, detailed in a 2x2 grid (was 3-wide before v5.11
+           and 3-wide again in v5.11, now 2x2 for 4 items).
        Changes in v5.11:
          - 💾 Draft autosave/restore: form + uploaded images persisted to
            localStorage on every change. On page load, if a recent (< 48h)
@@ -391,8 +395,9 @@
         font-size: 0.95rem;
     }
     .style-preview-grid {
+        /* v5.12 (2026-12-05): now 4 styles in 2x2 grid on desktop, 1 column on mobile */
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(2, 1fr);
         gap: 1rem;
     }
     .style-preview-card {
@@ -753,7 +758,8 @@
 </div>
 
 <script>
-    // Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+    // Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+    // v5.12: back to all 4 visual styles - pixar, realistic, disney, detailed.
     // v5.11: draft autosave/restore + Disney style replaces "realistic".
     // v5.10: fixed "lost connection to server during polling" swallowing real errors.
     //        Now surfaces 404 (job gone - server restart) and failed status with the
@@ -1340,17 +1346,17 @@
         const grid = document.getElementById('stylePreviewGrid');
         grid.innerHTML = '';
         
+        // v5.12 (2026-12-05): back to all 4 styles - pixar, realistic, disney, detailed
         const styleInfo = {
             'pixar': { icon: '🎬', name: 'פיקסר 3D', desc: 'קסום ומודרני' },
+            'realistic': { icon: '📸', name: 'ריאליסטי', desc: 'כמו תמונה אמיתית' },
             'disney': { icon: '🏰', name: 'דיסני קלאסי', desc: 'אנימציה 2D מצוירת' },
-            // legacy - kept so old books still render if their style string is "realistic"
-            'realistic': { icon: '📸', name: 'ריאליסטי', desc: 'איכות תמונה' },
             'detailed': { icon: '✏️', name: 'איור קלאסי', desc: 'ספר סיפור מסורתי' }
         };
         
         // סדר: פיקסר, ריאליסטי, איור
-        // v5.11 (2026-11-26): realistic -> disney in the preview carousel
-        ['pixar', 'disney', 'detailed'].forEach(styleKey => {
+        // v5.12 (2026-12-05): all 4 styles in the preview carousel
+        ['pixar', 'realistic', 'disney', 'detailed'].forEach(styleKey => {
             const preview = data.style_previews[styleKey];
             const info = styleInfo[styleKey];
             

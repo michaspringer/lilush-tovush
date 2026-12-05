@@ -4,7 +4,20 @@
 Children's Book Generator - Full Server
 Leonardo + Fal.ai Face Swap + PDF + InstantID + LoRA + PuLID POC + Nano Banana
 
-Version: v5.11  |  Last modified: 2026-11-26 13:30 (Israel time)  |  Claude
+Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+Changes in v5.12:
+  - 🎨 Back to all 4 visual styles in the preview carousel: pixar, realistic,
+    disney, detailed. v5.11 had dropped 'realistic' - Micha wanted it back AND
+    kept 'disney'. 'realistic' is a first-class config entry again (no longer
+    aliased to 'disney'), and the preview parallel executor submits all four
+    in parallel. Added +$0.04 per preview from the extra Nano Banana call.
+    Frontend grid is now 2x2 on desktop, stacked on mobile.
+  - 📖 Landing page "איך זה עובד" expanded from 3 generic steps to 5 concrete
+    ones that match the real user flow (upload → details → style preview →
+    generation → editing), with a product-intro paragraph above explaining
+    what you're getting and what you can customize (themes, writing styles,
+    art styles).
+
 Changes in v5.11:
   - 🏰 Added 'disney' visual style (classic 2D Disney animation: Lion King,
     Little Mermaid, Beauty and the Beast). Replaces 'realistic' in the preview
@@ -2580,11 +2593,12 @@ Return ONLY the clothing phrase, nothing else."""
     def _nano_style_config(self, style_key):
         """
         מחזיר את התצורה של סגנון (prefix, suffix, model).
-        style_key: 'pixar' | 'disney' | 'detailed'  (v5.11: 'realistic' replaced by 'disney')
+        style_key: 'pixar' | 'realistic' | 'disney' | 'detailed'
 
-        Legacy: 'realistic' is kept as an alias of 'disney' so any old book
-        regenerations that saved style='realistic' still render as something
-        reasonable rather than erroring out.
+        v5.12 (2026-12-05): back to the full 4-style palette. v5.11 had
+        replaced 'realistic' with 'disney' but Micha wants both offered -
+        so all four styles are now first-class, and the preview carousel
+        renders all four side by side (2x2 on desktop, stacked on mobile).
         """
         styles = {
             'pixar': {
@@ -2594,8 +2608,15 @@ Return ONLY the clothing phrase, nothing else."""
                 'model': 'gemini-3.1-flash-image',
                 'cost': 0.034
             },
+            'realistic': {
+                'name': 'ריאליסטי',
+                'prefix': "A photorealistic portrait of the child from the reference photo(s) ",
+                'suffix': ". Natural cinematic lighting, shallow depth of field, professional photography style. Preserve the child's exact facial features, eye color, hair, and skin tone.",
+                'model': 'gemini-3-pro-image',
+                'cost': 0.134
+            },
             'disney': {
-                # 🏰 v5.11 (2026-11-26): classic Disney 2D animation style.
+                # 🏰 v5.11: classic Disney 2D animation style.
                 # Distinct from Pixar (3D CGI) and 'detailed' (flat watercolor).
                 # The references (Lion King, Little Mermaid, Beauty and the Beast)
                 # are era-defining 2D hand-drawn features that readers recognize
@@ -2615,10 +2636,6 @@ Return ONLY the clothing phrase, nothing else."""
                 'cost': 0.034
             }
         }
-        # Backward compat: the old 'realistic' key now maps to disney so a
-        # book or regeneration triggered with style='realistic' still works.
-        if style_key == 'realistic':
-            style_key = 'disney'
         return styles.get(style_key, styles['pixar'])
     
     def generate_image_with_nano_banana(self, scene_description, reference_images_bytes, 
@@ -3351,8 +3368,8 @@ Example good responses:
             return (visual_style, result)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            # v5.11 (2026-11-26): realistic -> disney in the preview carousel
-            futures = [executor.submit(generate_one_style, s) for s in ['pixar', 'disney', 'detailed']]
+            # v5.12 (2026-12-05): all 4 styles in the preview carousel
+            futures = [executor.submit(generate_one_style, s) for s in ['pixar', 'realistic', 'disney', 'detailed']]
             for future in concurrent.futures.as_completed(futures):
                 try:
                     visual_style, img_result = future.result()
