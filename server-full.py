@@ -4,7 +4,20 @@
 Children's Book Generator - Full Server
 Leonardo + Fal.ai Face Swap + PDF + InstantID + LoRA + PuLID POC + Nano Banana
 
-Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+Version: v5.13  |  Last modified: 2026-12-08 19:05 (Israel time)  |  Claude
+Changes in v5.13:
+  - 📖 Book length scaled up to match real children's book conventions.
+    Micha's research: "פלוטו" and "הבית של יעל" are ~24 pages; our 8-page
+    output felt like a brochure next to that. New page counts by age:
+      0-2:  8  → 12 pages (board-book length)
+      3-5:  8  → 20 pages (standard picture book)
+      6-8:  8  → 24 pages (classic "פלוטו" length)
+      9-12: 10 → 28 pages (early chapter book)
+    Generation time goes from ~2 min to 3-7 min; cost from ~$0.27 to
+    $0.40-$0.95 per book. The async polling from v5.7 handles the wait.
+  - 🕒 Frontend: polling maxWaitMs raised from 5 to 15 min to cover the
+    biggest case (28 pages × ~15s = ~7 min) with comfortable headroom.
+
 Changes in v5.12:
   - 🎨 Back to all 4 visual styles in the preview carousel: pixar, realistic,
     disney, detailed. v5.11 had dropped 'realistic' - Micha wanted it back AND
@@ -1861,12 +1874,21 @@ Return ONLY the English description, nothing else."""
             'bedtime': 'הסיפור צריך להיות עדין ומרגיע - מתאים כסיפור לפני שינה. הטון רך, המצבים חמים ובטוחים, והסוף מרגיע. בלי הפתעות דרמטיות.'
         }
         
-        # Full book - 8 pages for all ages (testing longer books)
+        # 📖 v5.13 (2026-12-08): scaled up to match real children's book lengths.
+        # Research reference: "פלוטו", "הבית של יעל" and most modern Israeli
+        # picture books are 24-30 pages. 8 pages felt like a brochure.
+        # Trade-offs per age (each page ≈ 15s and ≈ $0.034 with Nano Banana):
+        #   0-2:  12 pages → ~3 min, $0.40 (board-book length, 1 sentence each)
+        #   3-5:  20 pages → ~5 min, $0.68 (standard picture book)
+        #   6-8:  24 pages → ~6 min, $0.82 (classic "פלוטו" length)
+        #   9-12: 28 pages → ~7 min, $0.95 (early chapter book)
+        # The async polling (v5.7) tolerates the longer wait; frontend
+        # maxWaitMs raised to 15 min in v5.13 to cover the biggest case.
         pages_by_age = {
-            '0-2': '8',
-            '3-5': '8',
-            '6-8': '8',
-            '9-12': '10'
+            '0-2': '12',
+            '3-5': '20',
+            '6-8': '24',
+            '9-12': '28'
         }
 
         # 🎨 v5.9 (2026-11-19): explicit text-length guidance per age.

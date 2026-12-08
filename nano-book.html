@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>📚 לילוש טובוש — ספר אישי לילד</title>
 <style>
-    /* Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+    /* Version: v5.13  |  Last modified: 2026-12-08 19:05 (Israel time)  |  Claude
+       Changes in v5.13: polling maxWaitMs raised from 5 to 15 min so longer
+       books (20-28 pages) fit comfortably. See server-full.py v5.13 notes.
        Changes in v5.12:
          - 🎨 Back to all 4 visual styles - preview carousel now shows pixar,
            realistic, disney, detailed in a 2x2 grid (was 3-wide before v5.11
@@ -758,7 +760,8 @@
 </div>
 
 <script>
-    // Version: v5.12  |  Last modified: 2026-12-05 22:30 (Israel time)  |  Claude
+    // Version: v5.13  |  Last modified: 2026-12-08 19:05 (Israel time)  |  Claude
+    // v5.13: polling maxWaitMs 5 min -> 15 min for the longer books.
     // v5.12: back to all 4 visual styles - pixar, realistic, disney, detailed.
     // v5.11: draft autosave/restore + Disney style replaces "realistic".
     // v5.10: fixed "lost connection to server during polling" swallowing real errors.
@@ -1186,9 +1189,12 @@
         const jobId = startJson.job_id;
         console.log('[poll] job started:', jobId);
 
-        // 2) poll status every 3s. 5 min hard cap on total wait.
+        // 2) poll status every 3s. 15 min hard cap on total wait.
+        // v5.13 (2026-12-08): raised from 5 to 15 min - books are now 20-28
+        // pages (was 8) so the biggest case takes ~7 min. 15 min leaves
+        // comfortable headroom for slow Gemini responses or retries.
         const pollIntervalMs = 3000;
-        const maxWaitMs = 5 * 60 * 1000;
+        const maxWaitMs = 15 * 60 * 1000;
         const startedAt = Date.now();
         let consecutiveNetErrors = 0;
         const NET_ERROR_TOLERANCE = 6;  // 18s of flakiness tolerated
@@ -1257,7 +1263,7 @@
             }
             // status is 'running' or 'pending' - keep polling
         }
-        throw new Error('חלף יותר מ-5 דקות - השרת אולי עדיין עובד ברקע. נסה שוב בעוד רגע.');
+        throw new Error('חלף יותר מ-15 דקות - השרת אולי עדיין עובד ברקע. נסה שוב בעוד רגע.');
     }
 
     async function generatePreview() {
