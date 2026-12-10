@@ -4,7 +4,23 @@
 Children's Book Generator - Full Server
 Leonardo + Fal.ai Face Swap + PDF + InstantID + LoRA + PuLID POC + Nano Banana
 
-Version: v5.13  |  Last modified: 2026-12-08 19:05 (Israel time)  |  Claude
+Version: v5.14  |  Last modified: 2026-12-10 11:20 (Israel time)  |  Claude
+Changes in v5.14:
+  - ✉️ Email delivery + persistent book links. Mobile users no longer have to
+    stare at a 5-7 minute progress bar: they enter an email after picking a
+    style, get a share URL they can bookmark immediately, and receive an email
+    with the same link when the book is ready. Can close the tab in between.
+  - 🔐 /book/<token> is a shareable URL with 24-hour TTL. The token IS the
+    access - the email recipient can open it on any device without needing
+    to enter the beta code.
+  - 📧 SMTP via Gmail app password (env vars SMTP_USER, SMTP_PASSWORD,
+    SMTP_FROM_NAME). If env vars are missing, emails are skipped with a
+    "📧 WOULD SEND" log line - the app runs fine without them.
+  - NEW endpoints:
+      GET /book/<token>              -> shareable book page (or friendly 404)
+      GET /api/get-saved-book/<id>   -> JSON of a saved book
+  - Internal: new storage under /tmp/lilush_books/, lazy 24h cleanup.
+
 Changes in v5.13:
   - 📖 Book length scaled up to match real children's book conventions.
     Micha's research: "פלוטו" and "הבית של יעל" are ~24 pages; our 8-page
@@ -460,6 +476,182 @@ def beta_save_feedback(record):
         return False
 
 
+# ============================================================
+# ✉️  v5.14 (2026-12-10): Email delivery + persistent book links
+# ------------------------------------------------------------
+# Instead of making mobile users stare at a 5-7 minute progress bar,
+# they give an email at the start, close the tab if they want, and get
+# a link in their inbox when the book is ready.
+#
+# Storage: /tmp/lilush_books/<token>.json, 24-hour TTL. On Railway
+# restart these are lost (acceptable tradeoff for beta scale); the
+# /book/<token> endpoint then returns a graceful "book not found"
+# page with a "start fresh" button that uses the Draft Save from v5.11.
+#
+# SMTP: Gmail via app password (see README/settings). If SMTP_USER or
+# SMTP_PASSWORD is missing, emails are NOT sent - the function logs
+# "📧 WOULD SEND EMAIL TO x@y: ..." so you can deploy before configuring
+# Railway env vars without a crash. Books still save, links still work.
+# ============================================================
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+
+SMTP_USER = os.environ.get('SMTP_USER', '').strip()
+SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD', '').strip()
+SMTP_FROM_NAME = os.environ.get('SMTP_FROM_NAME', 'לילוש טובוש')
+SMTP_HOST = os.environ.get('SMTP_HOST', 'smtp.gmail.com')
+SMTP_PORT = int(os.environ.get('SMTP_PORT', '587'))
+
+_BOOKS_DIR = '/tmp/lilush_books'
+_books_lock = _threading.Lock()
+BOOK_TTL_SECONDS = 24 * 3600
+
+
+def _ensure_books_dir():
+    os.makedirs(_BOOKS_DIR, exist_ok=True)
+
+
+def _book_path(token):
+    # Hex-only, up to 64 chars - stops path traversal at the door
+    safe = re.sub(r'[^0-9a-fA-F]', '', str(token or ''))[:64]
+    if not safe:
+        return None
+    return os.path.join(_BOOKS_DIR, safe + '.json')
+
+
+def save_book_result(book_data, code, friend_name, email, child_name):
+    """Save a completed book for 24-hour retrieval via /book/<token>.
+    Returns the token (32 hex chars)."""
+    _ensure_books_dir()
+    token = _uuid.uuid4().hex[:32]
+    record = {
+        'token': token,
+        'created_at': time.time(),
+        'code': code or '',
+        'friend_name': friend_name or '',
+        'email': email or '',
+        'child_name': child_name or '',
+        'book_data': book_data,
+    }
+    path = _book_path(token)
+    with _books_lock:
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(record, f, ensure_ascii=False)
+            print(f"📚 Saved book token={token[:12]}... code={code} child={child_name}")
+        except Exception as e:
+            print(f"⚠️ save_book_result failed: {e}")
+            return None
+    _cleanup_old_books()
+    return token
+
+
+def load_book_result(token):
+    """Load a saved book by token. Returns None if missing or expired."""
+    path = _book_path(token)
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            record = json.load(f)
+    except Exception as e:
+        print(f"⚠️ load_book_result failed for {token}: {e}")
+        return None
+    # TTL check - if expired, delete and return None
+    if time.time() - record.get('created_at', 0) > BOOK_TTL_SECONDS:
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        return None
+    return record
+
+
+def _cleanup_old_books():
+    """Delete book files older than BOOK_TTL_SECONDS. Lazy, best-effort."""
+    try:
+        if not os.path.isdir(_BOOKS_DIR):
+            return
+        now = time.time()
+        for fname in os.listdir(_BOOKS_DIR):
+            if not fname.endswith('.json'):
+                continue
+            path = os.path.join(_BOOKS_DIR, fname)
+            try:
+                if now - os.path.getmtime(path) > BOOK_TTL_SECONDS:
+                    os.remove(path)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+# Email pattern used for client-rejectable server-side validation.
+# Not RFC-complete, but blocks the common typos (no @, no dot, spaces).
+_EMAIL_RE = re.compile(r'^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$')
+
+
+def is_valid_email(email):
+    if not email or not isinstance(email, str):
+        return False
+    email = email.strip()
+    if len(email) > 254:
+        return False
+    return bool(_EMAIL_RE.match(email))
+
+
+def send_book_ready_email(to_email, child_name, share_url):
+    """Send the 'your book is ready' email. Logs and no-ops gracefully
+    if SMTP isn't configured, so the app runs fine without env vars."""
+    if not is_valid_email(to_email):
+        print(f"📧 skipping email - invalid address: {to_email!r}")
+        return {'sent': False, 'reason': 'invalid_email'}
+    if not SMTP_USER or not SMTP_PASSWORD:
+        print(f"📧 WOULD SEND EMAIL TO {to_email}: 'הספר של {child_name} מוכן!' → {share_url}")
+        return {'sent': False, 'reason': 'smtp_not_configured'}
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = f'📚 הספר של {child_name} מוכן!'
+        msg['From'] = f'{SMTP_FROM_NAME} <{SMTP_USER}>'
+        msg['To'] = to_email
+
+        # Minimal HTML - Hebrew RTL, mobile-friendly
+        child_safe = (child_name or 'הילד').replace('<', '&lt;').replace('>', '&gt;')
+        html_body = f"""<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head><meta charset="UTF-8"></head>
+<body style="font-family: -apple-system, 'Segoe UI', sans-serif; background: #fff9e6; margin: 0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: white; padding: 32px 28px; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); text-align: right;">
+    <h1 style="color: #c2660a; font-size: 1.6rem; margin: 0 0 16px;">📚 הספר מוכן!</h1>
+    <p style="color: #2d2416; font-size: 1.05rem; line-height: 1.6; margin: 0 0 24px;">
+      הספר של <strong>{child_safe}</strong> שיצרת ב<strong>לילוש טובוש</strong> מוכן לצפייה, עריכה והורדה כ-PDF.
+    </p>
+    <div style="text-align: center; margin: 28px 0;">
+      <a href="{share_url}" style="display: inline-block; background: #f59e0b; color: white; padding: 14px 32px; text-decoration: none; border-radius: 10px; font-weight: 700; font-size: 1.05rem;">צפייה בספר ←</a>
+    </div>
+    <div style="border-top: 1px solid #f0d78a; padding-top: 16px; color: #5a4f38; font-size: 0.9rem; line-height: 1.6;">
+      ⏰ הקישור תקף ל-24 שעות.<br>
+      💡 אפשר לערוך את הטקסט, לייצר תמונות מחדש, ולהוריד את הספר כ-PDF.
+    </div>
+  </div>
+  <p style="text-align: center; color: #5a4f38; font-size: 0.8rem; margin-top: 16px;">לילוש טובוש · בטא פרטית</p>
+</body></html>"""
+
+        msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+
+        print(f"✉️  Sent book-ready email to {to_email}")
+        return {'sent': True}
+    except Exception as e:
+        print(f"⚠️ Email send failed to {to_email}: {type(e).__name__}: {e}")
+        return {'sent': False, 'reason': str(e)}
+
+
 class CORSRequestHandler(SimpleHTTPRequestHandler):
     
     def end_headers(self):
@@ -483,6 +675,14 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
             # 🔄 v5.7 (2026-11-16): poll endpoint for async jobs
             job_id = self.path.split('/')[-1]
             self.handle_job_status(job_id)
+        elif self.path.startswith('/api/get-saved-book/'):
+            # ✉️ v5.14 (2026-12-10): fetch a saved book by its share token
+            token = self.path.split('/')[-1]
+            self.handle_get_saved_book(token)
+        elif self.path.startswith('/book/'):
+            # ✉️ v5.14 (2026-12-10): shareable link opened from an email
+            token = self.path[len('/book/'):].split('?')[0].split('/')[0]
+            self.handle_book_view(token)
         elif self.path == '/' or self.path == '/landing.html':
             # 🏠 דף הנחיתה - מה שמבקר חדש רואה ראשון
             self.serve_file('landing.html', 'text/html')
@@ -3472,6 +3672,28 @@ Example good responses:
 
             try:
                 result = work_fn(data, on_progress=_on_progress)
+
+                # ✉️ v5.14: if this is a book_generation job with an email,
+                # persist the book under a shareable token and email the link.
+                # Both steps are best-effort - failures don't fail the job.
+                if job_type == 'book_generation' and data.get('notify_email'):
+                    try:
+                        notify_email = data.get('notify_email', '').strip()
+                        child_name = data.get('childName', 'הילד')
+                        base_url = data.get('_base_url', '')
+                        code = data.get('_access_code', '')
+                        friend_name = data.get('_friend_name', '')
+                        token = save_book_result(result, code, friend_name, notify_email, child_name)
+                        if token:
+                            share_url = (base_url.rstrip('/') + '/book/' + token) if base_url else ('/book/' + token)
+                            result['share_token'] = token
+                            result['share_url'] = share_url
+                            result['notify_email'] = notify_email
+                            email_result = send_book_ready_email(notify_email, child_name, share_url)
+                            result['email_sent'] = bool(email_result.get('sent'))
+                    except Exception as post_err:
+                        print(f"⚠️ post-save/email step failed: {post_err}")
+
                 update_job(
                     job_id,
                     status='done',
@@ -3498,11 +3720,36 @@ Example good responses:
         return job_id
 
     def handle_start_book_generation(self):
-        """POST /api/start-book-generation → {job_id}; use GET /api/job-status/<id> to poll."""
+        """POST /api/start-book-generation → {job_id}; use GET /api/job-status/<id> to poll.
+
+        v5.14 (2026-12-10): optional notify_email in body → book is saved to
+        /tmp/lilush_books/<token>.json when done, and an email is sent with
+        the /book/<token> link. If SMTP isn't configured the email is skipped
+        (logged) but the token is still returned so the user can share the URL.
+        """
         try:
             content_length = int(self.headers['Content-Length'])
             post_data = self.rfile.read(content_length)
             data = json.loads(post_data.decode('utf-8'))
+
+            # Validate the email early - a bad address should fail loudly,
+            # not silently when the book finishes.
+            notify_email = (data.get('notify_email') or '').strip()
+            if notify_email and not is_valid_email(notify_email):
+                self.send_json_response({
+                    'success': False,
+                    'error': 'כתובת המייל לא נראית תקינה. נא לבדוק.'
+                }, status=400)
+                return
+
+            # Stash the access code + friend name + base URL for the runner
+            # to use when it saves the book and composes the email.
+            data['_access_code'] = (data.get('access_code') or '').strip().upper()
+            data['_friend_name'] = (data.get('friend_name') or '').strip()
+            host_header = self.headers.get('Host', '')
+            scheme = 'https' if host_header and not host_header.startswith('localhost') else 'http'
+            data['_base_url'] = f"{scheme}://{host_header}" if host_header else ''
+
             job_id = self._spawn_job('book_generation', data, self._run_book_generation)
             self.send_json_response({'success': True, 'job_id': job_id})
         except Exception as e:
@@ -3644,6 +3891,66 @@ Example good responses:
         except Exception as e:
             print(f"❌ submit-feedback error: {e}")
             self.send_json_response({'success': False, 'error': str(e)}, status=500)
+
+    # ============================================================
+    # ✉️  v5.14 (2026-12-10): Saved-book retrieval endpoints
+    # ============================================================
+
+    def handle_book_view(self, token):
+        """GET /book/<token> - the email-link endpoint. Serves nano-book.html
+        if the token is valid (the JS loads /api/get-saved-book/<token> to get
+        the data). Shows a 'book expired' page if the token is missing,
+        malformed, or over 24 hours old."""
+        record = load_book_result(token) if token else None
+        if record:
+            # Valid token - hand the user the regular app page. The frontend
+            # notices the /book/ URL pattern and skips the form to show the
+            # saved book directly.
+            self.serve_file('nano-book.html', 'text/html')
+            return
+        # Not found or expired - friendly Hebrew page
+        self.send_response(404)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.end_headers()
+        html = (
+            '<!DOCTYPE html>\n'
+            '<html lang="he" dir="rtl">\n'
+            '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            '<title>הקישור לא תקף - לילוש טובוש</title>\n'
+            '<style>body{font-family:sans-serif;background:linear-gradient(135deg,#fff9e6,#ffe8a8);'
+            'min-height:100vh;margin:0;padding:40px 20px;color:#2d2416;}'
+            '.wrap{max-width:460px;margin:40px auto;background:white;padding:32px 28px;'
+            'border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.08);text-align:right;}'
+            'h1{color:#c2660a;font-size:1.5rem;margin:0 0 12px;}'
+            'p{line-height:1.6;color:#5a4f38;}'
+            '.btn{display:inline-block;background:#f59e0b;color:white;padding:12px 24px;'
+            'border-radius:10px;text-decoration:none;font-weight:700;margin-top:16px;}'
+            '</style></head>\n'
+            '<body><div class="wrap">\n'
+            '<h1>⏰ הקישור לא תקף יותר</h1>\n'
+            '<p>הקישור לספר הזה תקף ל-24 שעות ואז נמחק אוטומטית, או שהשרת אותחל ואיבד את הספר.</p>\n'
+            '<p>לא נורא - אפשר ליצור ספר חדש. אם התחלת ספר קודם, הטיוטה שלך (תמונות + פרטים) עדיין שם.</p>\n'
+            '<a class="btn" href="/">חזרה לדף הבית ←</a>\n'
+            '</div></body></html>\n'
+        )
+        self.wfile.write(html.encode('utf-8'))
+
+    def handle_get_saved_book(self, token):
+        """GET /api/get-saved-book/<token> - returns the saved book JSON."""
+        record = load_book_result(token) if token else None
+        if not record:
+            self.send_json_response({
+                'success': False,
+                'error': 'הקישור פג תוקף או לא נמצא. הספרים נשמרים ל-24 שעות בלבד.'
+            }, status=404)
+            return
+        self.send_json_response({
+            'success': True,
+            'book_data': record.get('book_data'),
+            'friend_name': record.get('friend_name'),
+            'child_name': record.get('child_name'),
+            'created_at': record.get('created_at'),
+        })
 
     # ============================================================
     # 🍌 END OF NANO BANANA PIPELINE
